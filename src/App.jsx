@@ -13,10 +13,10 @@ function generateShortId() {
 
 // SPASIAL: Calculate center X, Y percentage for cell (1-100)
 function getCellCenter(cellNum) {
-  const row = Math.floor((cellNum - 1) / 10); // 0 at bottom, 9 at top
+  const row = Math.floor((cellNum - 1) / 10);
   const col = (row % 2 === 0) ? ((cellNum - 1) % 10) : (9 - ((cellNum - 1) % 10));
-  const x = col * 10 + 5; // percentage
-  const y = (9 - row) * 10 + 5; // percentage
+  const x = col * 10 + 5;
+  const y = (9 - row) * 10 + 5;
   return { x, y };
 }
 
@@ -36,6 +36,33 @@ function App() {
   const [diceRoll, setDiceRoll] = useState(null);
   const [isRolling, setIsRolling] = useState(false);
   const [message, setMessage] = useState('');
+
+  // LOGIKA: Refs to ALWAYS keep latest state in async callbacks & event listeners (Prevents Stale Closure Bugs)
+  const playersRef = useRef([]);
+  const currentPlayerRef = useRef(0);
+  const gameStateRef = useRef('SETUP');
+  const isRollingRef = useRef(false);
+
+  // Sync refs whenever state changes
+  const updatePlayers = (val) => {
+    playersRef.current = val;
+    setPlayers(val);
+  };
+
+  const updateCurrentPlayer = (val) => {
+    currentPlayerRef.current = val;
+    setCurrentPlayer(val);
+  };
+
+  const updateGameState = (val) => {
+    gameStateRef.current = val;
+    setGameState(val);
+  };
+
+  const updateIsRolling = (val) => {
+    isRollingRef.current = val;
+    setIsRolling(val);
+  };
 
   // Refs for PeerJS
   const peerRef = useRef(null);
@@ -60,11 +87,11 @@ function App() {
       color: PLAYER_COLORS[i % PLAYER_COLORS.length]
     }));
     setRole('LOCAL');
-    setPlayers(newPlayers);
-    setCurrentPlayer(0);
+    updatePlayers(newPlayers);
+    updateCurrentPlayer(0);
     setDiceRoll(null);
     setMessage(`Game Lokal Dimulai! Giliran ${newPlayers[0].name}.`);
-    setGameState('PLAYING');
+    updateGameState('PLAYING');
   };
 
   // --- LOGIKA: HOST ONLINE ---
@@ -77,24 +104,24 @@ function App() {
     peer.on('open', (assignedId) => {
       setMyId(assignedId);
       setRole('HOST');
-      setGameState('SETUP');
-      setPlayers([{ id: assignedId, name: 'Host (Kamu)', position: 1, color: PLAYER_COLORS[0] }]);
+      updateGameState('SETUP');
+      const initialHostPlayer = [{ id: assignedId, name: 'Host (Kamu)', position: 1, color: PLAYER_COLORS[0] }];
+      updatePlayers(initialHostPlayer);
     });
 
     peer.on('connection', (conn) => {
       conn.on('open', () => {
         connectionsRef.current[conn.peer] = conn;
         
-        setPlayers(prev => {
-          const newPlayers = [...prev, {
-            id: conn.peer,
-            name: `Pemain ${prev.length + 1}`,
-            position: 1,
-            color: PLAYER_COLORS[prev.length % PLAYER_COLORS.length]
-          }];
-          broadcastState(newPlayers, 'SETUP', 0, null, `Pemain baru bergabung! Total: ${newPlayers.length}`);
-          return newPlayers;
-        });
+        const currentList = playersRef.current;
+        const newPlayers = [...currentList, {
+          id: conn.peer,
+          name: `Pemain ${currentList.length + 1}`,
+          position: 1,
+          color: PLAYER_COLORS[currentList.length % PLAYER_COLORS.length]
+        }];
+        
+        broadcastState(newPlayers, 'SETUP', 0, null, `Pemain baru bergabung! Total: ${newPlayers.length}`);
 
         conn.on('data', (data) => {
           if (data.action === 'ROLL') {
@@ -104,11 +131,8 @@ function App() {
 
         conn.on('close', () => {
           delete connectionsRef.current[conn.peer];
-          setPlayers(prev => {
-            const filtered = prev.filter(p => p.id !== conn.peer);
-            broadcastState(filtered, gameState, 0, null, `Pemain terputus! Sisa pemain: ${filtered.length}`);
-            return filtered;
-          });
+          const filtered = playersRef.current.filter(p => p.id !== conn.peer);
+          broadcastState(filtered, gameStateRef.current, 0, null, `Pemain terputus! Sisa pemain: ${filtered.length}`);
         });
       });
     });
@@ -133,19 +157,19 @@ function App() {
         conn.send(payload);
       }
     });
-    setPlayers(currentPlayers);
-    setGameState(state);
-    setCurrentPlayer(currentIdx);
+    updatePlayers(currentPlayers);
+    updateGameState(state);
+    updateCurrentPlayer(currentIdx);
     setDiceRoll(roll);
     setMessage(msg);
   };
 
   const hostStartGame = () => {
-    if (players.length < 2) {
+    if (playersRef.current.length < 2) {
       alert("Tunggu minimal 1 pemain lagi untuk mulai!");
       return;
     }
-    broadcastState(players, 'PLAYING', 0, null, `Game Dimulai! Giliran ${players[0].name}.`);
+    broadcastState(playersRef.current, 'PLAYING', 0, null, `Game Dimulai! Giliran ${playersRef.current[0].name}.`);
   };
 
   // --- LOGIKA: JOIN PLAYER ONLINE ---
@@ -171,9 +195,9 @@ function App() {
 
       conn.on('data', (data) => {
         if (data.type === 'STATE_UPDATE') {
-          setPlayers(data.players);
-          setGameState(data.gameState);
-          setCurrentPlayer(data.currentPlayer);
+          updatePlayers(data.players);
+          updateGameState(data.gameState);
+          updateCurrentPlayer(data.currentPlayer);
           setDiceRoll(data.diceRoll);
           setMessage(data.message);
         }
@@ -191,25 +215,27 @@ function App() {
     });
   };
 
-  // --- NUMERIK & LOGIKA: GAMEPLAY ENGINE ---
+  // --- NUMERIK & LOGIKA: GAMEPLAY ENGINE (USES REFS FOR ACCURACY) ---
   const processRoll = (rollerIdx) => {
-    setIsRolling(true);
+    if (isRollingRef.current) return;
+    updateIsRolling(true);
     let animCount = 0;
     
-    // NUMERIK: Rapid rolling animation for visual feedback
+    // NUMERIK: Rapid rolling animation
     const interval = setInterval(() => {
       setDiceRoll(Math.floor(Math.random() * 6) + 1);
       animCount++;
+
       if (animCount > 6) {
         clearInterval(interval);
         
-        // Final Roll Result
         const finalRoll = Math.floor(Math.random() * 6) + 1;
         setDiceRoll(finalRoll);
-        setIsRolling(false);
+        updateIsRolling(false);
 
-        let newPlayers = [...players];
-        let currentP = { ...newPlayers[rollerIdx] };
+        // Read ALWAYS from latest ref
+        let currentPlayers = [...playersRef.current];
+        let currentP = { ...currentPlayers[rollerIdx] };
         let startPos = currentP.position;
         let targetPos = startPos + finalRoll;
         let turnMessage = `${currentP.name} melempar dadu: ${finalRoll}!`;
@@ -218,19 +244,19 @@ function App() {
         if (targetPos > 100) {
           const bounce = targetPos - 100;
           targetPos = 100 - bounce;
-          turnMessage += ` (Melebihi 100, membalur balik ke ${targetPos})`;
+          turnMessage += ` (Melebihi 100, membalik ke ${targetPos})`;
         }
 
         if (targetPos === 100) {
           currentP.position = 100;
-          newPlayers[rollerIdx] = currentP;
+          currentPlayers[rollerIdx] = currentP;
           const winMsg = `🎉 ${currentP.name} MENANG DAN MENCAPAI KOTAK 100! 🎉`;
           if (role === 'LOCAL') {
-            setPlayers(newPlayers);
-            setGameState('WON');
+            updatePlayers(currentPlayers);
+            updateGameState('WON');
             setMessage(winMsg);
           } else {
-            broadcastState(newPlayers, 'WON', rollerIdx, finalRoll, winMsg);
+            broadcastState(currentPlayers, 'WON', rollerIdx, finalRoll, winMsg);
           }
           return;
         }
@@ -247,40 +273,42 @@ function App() {
         }
 
         currentP.position = targetPos;
-        newPlayers[rollerIdx] = currentP;
+        currentPlayers[rollerIdx] = currentP;
 
-        const nextPlayerIdx = (rollerIdx + 1) % newPlayers.length;
-        turnMessage += ` Sekarang giliran ${newPlayers[nextPlayerIdx].name}.`;
+        const nextPlayerIdx = (rollerIdx + 1) % currentPlayers.length;
+        turnMessage += ` Sekarang giliran ${currentPlayers[nextPlayerIdx].name}.`;
 
         if (role === 'LOCAL') {
-          setPlayers(newPlayers);
-          setCurrentPlayer(nextPlayerIdx);
+          updatePlayers(currentPlayers);
+          updateCurrentPlayer(nextPlayerIdx);
           setMessage(turnMessage);
         } else {
-          broadcastState(newPlayers, 'PLAYING', nextPlayerIdx, finalRoll, turnMessage);
+          broadcastState(currentPlayers, 'PLAYING', nextPlayerIdx, finalRoll, turnMessage);
         }
       }
     }, 60);
   };
 
   const handleRollDiceFromPeer = (peerId) => {
-    if (gameState !== 'PLAYING' || isRolling) return;
-    const expectedPlayerId = players[currentPlayer].id;
-    if (peerId !== expectedPlayerId) return; 
-    processRoll(currentPlayer);
+    if (gameStateRef.current !== 'PLAYING' || isRollingRef.current) return;
+    const currentTurnPlayer = playersRef.current[currentPlayerRef.current];
+    if (!currentTurnPlayer || peerId !== currentTurnPlayer.id) return; 
+    processRoll(currentPlayerRef.current);
   };
 
   const handleRollClick = () => {
-    if (gameState !== 'PLAYING' || isRolling) return;
+    if (gameStateRef.current !== 'PLAYING' || isRollingRef.current) return;
     
     if (role === 'LOCAL') {
-      processRoll(currentPlayer);
+      processRoll(currentPlayerRef.current);
     } else if (role === 'HOST') {
-      if (players[currentPlayer].id === myId) {
-        processRoll(currentPlayer);
+      const currentTurnPlayer = playersRef.current[currentPlayerRef.current];
+      if (currentTurnPlayer && currentTurnPlayer.id === myId) {
+        processRoll(currentPlayerRef.current);
       }
     } else if (role === 'PLAYER') {
-      if (players[currentPlayer].id === myId) {
+      const currentTurnPlayer = playersRef.current[currentPlayerRef.current];
+      if (currentTurnPlayer && currentTurnPlayer.id === myId) {
         hostConnectionRef.current.send({ action: 'ROLL' });
       }
     }
